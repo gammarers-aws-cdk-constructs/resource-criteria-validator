@@ -6,11 +6,11 @@ import { AT_LEAST_ONE_VALUE_MESSAGE, CriteriaAssert } from './criteria-assert';
 /** Property path used when the caller omits `propPath`. */
 const DEFAULT_PROP_PATH = 'tagCriteria';
 
-/** Max Unicode code points for a tag key and a tag value. `string.length` counts UTF-16 code units. */
-const TAG_TEXT_MAX_LENGTH = Object.freeze({
-  KEY: 128,
-  VALUE: 256,
-} as const);
+/** Max Unicode code points for a tag key. `string.length` counts UTF-16 code units. */
+const TAG_KEY_MAX_LENGTH = 128;
+
+/** Max Unicode code points for a tag value. `string.length` counts UTF-16 code units. */
+const TAG_VALUE_MAX_LENGTH = 256;
 
 /** Max entries `resolveTagCriteria` accepts in one list. */
 const MAX_TAG_CRITERIA_COUNT = 50;
@@ -82,7 +82,7 @@ const assertTagKeyText = (tagKey: string, propPath: string): void => {
     throw new Error(`${propPath} must not start with ${RESERVED_TAG_KEY_PREFIX}.`);
   }
 
-  assertTagText(tagKey, propPath, TAG_TEXT_MAX_LENGTH.KEY);
+  assertTagText(tagKey, propPath, TAG_KEY_MAX_LENGTH);
 };
 
 /** A new array, so changing the result does not change the input criteria. */
@@ -201,7 +201,7 @@ export class ResourceCriteriaValidator {
       propPath: tagValuesPath,
     });
     for (const tagValue of criteria.tagValues) {
-      assertTagText(tagValue, tagValuesPath, TAG_TEXT_MAX_LENGTH.VALUE);
+      assertTagText(tagValue, tagValuesPath, TAG_VALUE_MAX_LENGTH);
     }
   }
 
@@ -247,7 +247,7 @@ export class ResourceCriteriaValidator {
 
       // Exact match, including surrounding spaces, so distinct keys stay distinct.
       if (seenTagKeys.has(entry.tagKey)) {
-        throw new Error(`${propPath} contains duplicate tagKey: ${entry.tagKey}`);
+        throw new Error(`${propPath} contains a duplicate tagKey.`);
       }
 
       seenTagKeys.add(entry.tagKey);

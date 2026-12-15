@@ -1,7 +1,7 @@
 import { Lazy } from 'aws-cdk-lib';
 import {
   ResourceCriteriaValidator,
-  ConstructResourceTagCriteria,
+  type ConstructResourceTagCriteria,
 } from '../src';
 
 const NON_BMP_LETTER = '\u{10400}';
@@ -312,8 +312,8 @@ describe('ResourceCriteriaValidator.resolveTagCriteria', () => {
   });
 
   it.each([
-    ['the default path', {}, 'tagCriteria contains duplicate tagKey: Notify'],
-    ['targetPipeline.tags', pipelineOptions, 'targetPipeline.tags contains duplicate tagKey: Notify'],
+    ['the default path', {}, 'tagCriteria contains a duplicate tagKey.'],
+    ['targetPipeline.tags', pipelineOptions, 'targetPipeline.tags contains a duplicate tagKey.'],
   ])('rejects a duplicate tagKey for %s', (_label, options, message) => {
     expect(() =>
       ResourceCriteriaValidator.resolveTagCriteria(
