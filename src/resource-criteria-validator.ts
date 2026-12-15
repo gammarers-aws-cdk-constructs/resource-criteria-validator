@@ -1,4 +1,6 @@
 import { Token } from 'aws-cdk-lib';
+import { type EventPattern } from 'aws-cdk-lib/aws-events';
+import { type Conditions } from 'aws-cdk-lib/aws-iam';
 import { AT_LEAST_ONE_VALUE_MESSAGE, CriteriaAssert } from './criteria-assert';
 
 /** Property path used when the caller omits `propPath`. */
@@ -15,6 +17,18 @@ const MAX_TAG_CRITERIA_COUNT = 50;
 
 /** Reserved by AWS. Matched without trimming, in any case. */
 const RESERVED_TAG_KEY_PREFIX = 'aws:';
+
+/** Resource Groups query language for tag filters. */
+const TAG_FILTERS_QUERY_TYPE = 'TAG_FILTERS_1_0' as const;
+
+/** Used when `toResourceQuery` is called without `resourceTypeFilters`. */
+const DEFAULT_RESOURCE_TYPE_FILTERS = Object.freeze(['AWS::AllSupported'] as const);
+
+/** IAM operator for an exact tag value match. */
+const RESOURCE_TAG_CONDITION_OPERATOR = 'StringEquals';
+
+/** Prefix of an IAM condition key that names one tag. */
+const RESOURCE_TAG_CONDITION_PREFIX = 'aws:ResourceTag/';
 
 /**
  * Unicode letters, decimal digits, U+0020, and `_ . : / = + - @`.
@@ -71,6 +85,20 @@ const assertTagKeyText = (tagKey: string, propPath: string): void => {
   assertTagText(tagKey, propPath, TAG_TEXT_MAX_LENGTH.KEY);
 };
 
+/** A new array, so changing the result does not change the input criteria. */
+const copiedTagValues = (tagValues: string[]): string[] => [...tagValues];
+
+/**
+ * Tagging API filters. Property names stay in this JSON document.
+ * jsii cannot publish a struct whose fields are `Key` and `Values`.
+ */
+const tagFiltersFrom = (
+  criteria: ConstructResourceTagCriteria[],
+): Array<{ Key: string; Values: string[] }> => criteria.map((entry) => ({
+  Key: entry.tagKey,
+  Values: copiedTagValues(entry.tagValues),
+}));
+
 /**
  * Tag key/value criteria used to match resources.
  */
@@ -103,7 +131,42 @@ export interface ConstructResourceCriteriaAssertOptions {
 }
 
 /**
+ * Options for {@link ResourceCriteriaValidator.toResourceQuery}.
+ */
+export interface TagFiltersResourceQueryOptions {
+  /**
+   * Resource type filters placed in the query JSON.
+   *
+   * An empty list throws. Omit the option to match all supported types.
+   *
+   * @default ['AWS::AllSupported']
+   */
+  readonly resourceTypeFilters?: string[];
+}
+
+/**
+ * Resource Groups query of type `TAG_FILTERS_1_0`.
+ *
+ * `type` and `query` match the resource query of
+ * {@link aws-cdk-lib/aws-resourcegroups.CfnGroup}.
+ */
+export interface TagFiltersResourceQuery {
+  /**
+   * Query language. Always `TAG_FILTERS_1_0`.
+   */
+  readonly type: 'TAG_FILTERS_1_0';
+
+  /**
+   * JSON text with `ResourceTypeFilters` and `TagFilters`.
+   */
+  readonly query: string;
+}
+
+/**
  * Helpers for construct resource criteria.
+ *
+ * Validate tag criteria, then convert the result of
+ * {@link ResourceCriteriaValidator.resolveTagCriteria} into AWS tag formats.
  */
 export class ResourceCriteriaValidator {
   /**
@@ -190,10 +253,110 @@ export class ResourceCriteriaValidator {
       seenTagKeys.add(entry.tagKey);
       normalized.push({
         tagKey: entry.tagKey,
-        tagValues: [...entry.tagValues],
+        tagValues: copiedTagValues(entry.tagValues),
       });
     }
 
     return normalized;
+  }
+
+  /**
+   * Copies resolved tag criteria into Resource Groups Tagging API tag filters.
+   *
+   * Pass the array returned by {@link ResourceCriteriaValidator.resolveTagCriteria}.
+   * This method does not validate. The result is a JSON array of `{ Key, Values }`.
+   * Each `Values` list in that JSON is a copy of the input.
+   *
+   * @param criteria - Resolved tag criteria.
+   * @returns JSON text for `TagFilters`.
+   */
+  public static toTagFilters(
+    criteria: ConstructResourceTagCriteria[],
+  ): string {
+    return JSON.stringify(tagFiltersFrom(criteria));
+  }
+
+  /**
+   * Copies resolved tag criteria into a Resource Groups `TAG_FILTERS_1_0` query.
+   *
+   * Pass the array returned by {@link ResourceCriteriaValidator.resolveTagCriteria}.
+   * This method does not validate tag text. `resourceTypeFilters` defaults to
+   * `AWS::AllSupported`. An empty `resourceTypeFilters` list throws.
+   * `TagFilters` in `query` use the same shape as {@link ResourceCriteriaValidator.toTagFilters}.
+   *
+   * @param criteria - Resolved tag criteria.
+   * @param options - Query options.
+   * @returns A query whose `type` is `TAG_FILTERS_1_0`.
+   * @throws Error when `resourceTypeFilters` is empty.
+   */
+  public static toResourceQuery(
+    criteria: ConstructResourceTagCriteria[],
+    options: TagFiltersResourceQueryOptions = {},
+  ): TagFiltersResourceQuery {
+    const resourceTypeFilters = options.resourceTypeFilters
+      ?? [...DEFAULT_RESOURCE_TYPE_FILTERS];
+
+    if (resourceTypeFilters.length === 0) {
+      throw new Error(`resourceTypeFilters ${AT_LEAST_ONE_VALUE_MESSAGE}`);
+    }
+
+    return {
+      type: TAG_FILTERS_QUERY_TYPE,
+      query: JSON.stringify({
+        ResourceTypeFilters: [...resourceTypeFilters],
+        TagFilters: tagFiltersFrom(criteria),
+      }),
+    };
+  }
+
+  /**
+   * Copies resolved tag criteria into an EventBridge pattern for `detail.tags`.
+   *
+   * Pass the array returned by {@link ResourceCriteriaValidator.resolveTagCriteria}.
+   * This method does not validate. Each tag value list is a new array.
+   * Several values for one key are alternatives in the pattern.
+   *
+   * @param criteria - Resolved tag criteria.
+   * @returns An {@link EventPattern} whose `detail.tags` uses each tag key.
+   */
+  public static toEventPattern(
+    criteria: ConstructResourceTagCriteria[],
+  ): EventPattern {
+    const tags: { [key: string]: string[] } = {};
+
+    for (const entry of criteria) {
+      tags[entry.tagKey] = copiedTagValues(entry.tagValues);
+    }
+
+    return {
+      detail: {
+        tags,
+      },
+    };
+  }
+
+  /**
+   * Copies resolved tag criteria into an IAM `StringEquals` condition.
+   *
+   * Pass the array returned by {@link ResourceCriteriaValidator.resolveTagCriteria}.
+   * This method does not validate. Each condition key is `aws:ResourceTag/`
+   * plus the tag key, without trimming. Values are a new array, so one key
+   * matches when any of its values matches. Every key in the condition is required.
+   *
+   * @param criteria - Resolved tag criteria.
+   * @returns An IAM {@link Conditions} object.
+   */
+  public static toResourceTagCondition(
+    criteria: ConstructResourceTagCriteria[],
+  ): Conditions {
+    const stringEquals: { [key: string]: string[] } = {};
+
+    for (const entry of criteria) {
+      stringEquals[`${RESOURCE_TAG_CONDITION_PREFIX}${entry.tagKey}`] = copiedTagValues(entry.tagValues);
+    }
+
+    return {
+      [RESOURCE_TAG_CONDITION_OPERATOR]: stringEquals,
+    };
   }
 }
