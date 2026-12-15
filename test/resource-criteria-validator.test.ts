@@ -1,7 +1,10 @@
+import { Lazy } from 'aws-cdk-lib';
 import {
   ResourceCriteriaValidator,
-  ConstructResourceTagCriteria,
+  type ConstructResourceTagCriteria,
 } from '../src';
+
+const NON_BMP_LETTER = '\u{10400}';
 
 const validCriteria: ConstructResourceTagCriteria = {
   tagKey: 'Environment',
@@ -63,6 +66,134 @@ describe('ResourceCriteriaValidator.assertTagCriteria', () => {
         tagValues: ['YES'],
       }),
     ).toThrow('tagCriteria.tagKey must be a non-blank string.');
+  });
+
+  it.each([
+    ['128 ASCII characters', 'a'.repeat(128)],
+    ['128 non-BMP letters', NON_BMP_LETTER.repeat(128)],
+    ['a space between words', 'Env 1'],
+    ['allowed punctuation', 'a_.:/=+@-'],
+    ['a leading hyphen', '-name'],
+    ['letters and a fullwidth digit', '環境０'],
+    ['aws without a colon', 'aws'],
+    ['a key that contains aws: after another character', 'my-aws:name'],
+    ['a leading space before aws:', ' aws:Name'],
+  ])('accepts a tagKey with %s', (_label, tagKey) => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria({
+        tagKey,
+        tagValues: ['YES'],
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['256 ASCII characters', 'a'.repeat(256)],
+    ['a space', 'Env 1'],
+    ['allowed punctuation', 'a_.:/=+@-'],
+  ])('accepts a tag value with %s', (_label, tagValue) => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria({
+        tagKey: 'Environment',
+        tagValues: [tagValue],
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['aws:', 'aws:Name'],
+    ['AWS:', 'AWS:Name'],
+    ['Aws:', 'Aws:Name'],
+    ['aWs:', 'aWs:Name'],
+    ['aws: and extra characters past the length limit', `aws:${'a'.repeat(200)}`],
+  ])('rejects a tagKey that starts with %s', (_label, tagKey) => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria(
+        { tagKey, tagValues: ['YES'] },
+        { propPath: 'props.tagCriteria' },
+      ),
+    ).toThrow('props.tagCriteria.tagKey must not start with aws:.');
+  });
+
+  it('uses tagCriteria as the default propPath for a reserved tagKey', () => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria({
+        tagKey: 'aws:Name',
+        tagValues: ['YES'],
+      }),
+    ).toThrow('tagCriteria.tagKey must not start with aws:.');
+  });
+
+  it.each([
+    ['129 ASCII characters', 'a'.repeat(129)],
+    ['129 non-BMP letters', NON_BMP_LETTER.repeat(129)],
+    ['129 characters including a disallowed mark', `${'a'.repeat(128)}*`],
+  ])('rejects a tagKey of %s', (_label, tagKey) => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria(
+        { tagKey, tagValues: [] },
+        { propPath: 'props.tagCriteria' },
+      ),
+    ).toThrow('props.tagCriteria.tagKey must be at most 128 characters.');
+  });
+
+  it('rejects a whitespace-only tagKey before the length check', () => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria({
+        tagKey: ' '.repeat(129),
+        tagValues: ['YES'],
+      }),
+    ).toThrow('tagCriteria.tagKey must be a non-blank string.');
+  });
+
+  it.each([
+    ['an asterisk', 'bad*'],
+    ['a hash', 'bad#'],
+    ['a tab', 'bad\t'],
+    ['a newline', 'bad\n'],
+    ['a non-breaking space', 'bad\u00A0'],
+    ['an emoji', 'bad😀'],
+  ])('rejects a tagKey with %s', (_label, tagKey) => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria(
+        { tagKey, tagValues: ['YES'] },
+        { propPath: 'props.tagCriteria' },
+      ),
+    ).toThrow(
+      'props.tagCriteria.tagKey must contain only letters, digits, spaces, and _ . : / = + - @.',
+    );
+  });
+
+  it('rejects a tag value longer than 256 characters', () => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria(
+        { tagKey: 'Environment', tagValues: ['ok', `${'a'.repeat(256)}*`] },
+        { propPath: 'props.tagCriteria' },
+      ),
+    ).toThrow('props.tagCriteria.tagValues must be at most 256 characters.');
+  });
+
+  it('rejects a tag value with a disallowed character', () => {
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria(
+        { tagKey: 'Environment', tagValues: ['ok', 'bad*'] },
+        { propPath: 'props.tagCriteria' },
+      ),
+    ).toThrow(
+      'props.tagCriteria.tagValues must contain only letters, digits, spaces, and _ . : / = + - @.',
+    );
+  });
+
+  it('skips text checks for unresolved CDK tokens', () => {
+    const tagKey = Lazy.string({ produce: () => `aws:${'*'.repeat(200)}` });
+    const tagValue = Lazy.string({ produce: () => '*'.repeat(300) });
+
+    expect(() =>
+      ResourceCriteriaValidator.assertTagCriteria({
+        tagKey,
+        tagValues: ['ok', tagValue, 'also'],
+      }),
+    ).not.toThrow();
   });
 });
 
@@ -148,9 +279,41 @@ describe('ResourceCriteriaValidator.resolveTagCriteria', () => {
     ).toThrow('tagCriteria[1].tagValues must contain at least one value.');
   });
 
+  it('accepts 50 entries', () => {
+    const criteria = Array.from({ length: 50 }, (_, index) => ({
+      tagKey: `k${index}`,
+      tagValues: ['YES'],
+    }));
+
+    const result = ResourceCriteriaValidator.resolveTagCriteria(criteria);
+
+    expect(result).toEqual(criteria);
+    expect(result).not.toBe(criteria);
+  });
+
   it.each([
-    ['the default path', {}, 'tagCriteria contains duplicate tagKey: Notify'],
-    ['targetPipeline.tags', pipelineOptions, 'targetPipeline.tags contains duplicate tagKey: Notify'],
+    ['the default path', {}, 'tagCriteria must contain at most 50 values.'],
+    ['props.tags', { propPath: 'props.tags' }, 'props.tags must contain at most 50 values.'],
+  ])('rejects 51 entries for %s before it validates an entry', (_label, options, message) => {
+    const criteria = Array.from({ length: 51 }, (_, index) => ({
+      tagKey: index === 0 ? '' : `k${index}`,
+      tagValues: ['YES'],
+    }));
+
+    expect(() => ResourceCriteriaValidator.resolveTagCriteria(criteria, options)).toThrow(message);
+  });
+
+  it('keeps unresolved tokens in a resolved list', () => {
+    const tagKey = Lazy.string({ produce: () => `aws:${'*'.repeat(200)}` });
+    const tagValue = Lazy.string({ produce: () => '*'.repeat(300) });
+    const input: ConstructResourceTagCriteria[] = [{ tagKey, tagValues: [tagValue] }];
+
+    expect(ResourceCriteriaValidator.resolveTagCriteria(input)).toEqual(input);
+  });
+
+  it.each([
+    ['the default path', {}, 'tagCriteria contains a duplicate tagKey.'],
+    ['targetPipeline.tags', pipelineOptions, 'targetPipeline.tags contains a duplicate tagKey.'],
   ])('rejects a duplicate tagKey for %s', (_label, options, message) => {
     expect(() =>
       ResourceCriteriaValidator.resolveTagCriteria(
