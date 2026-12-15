@@ -7,21 +7,22 @@
 
 [![View on Construct Hub](https://constructs.dev/badge?package=resource-criteria-validator)](https://constructs.dev/packages/resource-criteria-validator)
 
-Helpers for CDK construct resource criteria. Validate tag key/value criteria and reject blank strings in property paths.
+Helpers for CDK construct resource criteria. Validate tag key/value criteria against AWS tag rules and include the property path in thrown errors.
 
 ## Features
 
-- Validate `ConstructResourceTagCriteria` tag key and values
-- Validate a list of tag criteria, reject an empty list and duplicate tag keys, and return a copy
-- Reject empty or whitespace-only strings and string lists
+- Validate one `ConstructResourceTagCriteria` or a list, and return a copy of a valid list
+- Reject blank text, tag keys that start with `aws:`, text longer than the AWS limit, and characters AWS does not allow
+- Reject an empty list, a list of more than 50 entries, and duplicate tag keys
+- Skip text checks when a CDK token is still unresolved
 - Include a property path in thrown `Error` messages
 
 ## How it works
 
 Pass tag criteria to `ResourceCriteriaValidator` before using it.
 
-- `assertTagCriteria` checks one criteria object. A blank `tagKey`, or an empty or blank `tagValues` list, throws `Error`. The message includes the property path.
-- `resolveTagCriteria` checks a list. An empty list throws before any entry is checked. Each entry is validated, then `tagKey` values must be unique by exact match, including surrounding spaces. A valid list returns a copy. The input list is left unchanged.
+- `assertTagCriteria` checks one criteria object. A blank `tagKey` throws. A key that starts with `aws:` in any case throws, without trimming. A key longer than 128 Unicode code points throws. `tagValues` must contain at least one non-blank value, and each value must be at most 256 Unicode code points. Allowed characters are Unicode letters, decimal digits, the space character, and `_ . : / = + - @`. An unresolved CDK token skips these text checks. The message includes the property path.
+- `resolveTagCriteria` checks a list. An empty list throws before any entry is checked. A list of more than 50 entries throws before any entry is checked. Each entry is validated, then `tagKey` values must be unique by exact match, including surrounding spaces. A valid list returns a copy. The input list is left unchanged.
 
 ## Installation
 

@@ -110,7 +110,7 @@ new ResourceCriteriaValidator()
 
 | **Name** | **Description** |
 | --- | --- |
-| <code><a href="#resource-criteria-validator.ResourceCriteriaValidator.assertTagCriteria">assertTagCriteria</a></code> | Throws if `criteria` has a blank tag key or an empty/blank tag value list. |
+| <code><a href="#resource-criteria-validator.ResourceCriteriaValidator.assertTagCriteria">assertTagCriteria</a></code> | Throws if `criteria` breaks AWS tag rules. |
 | <code><a href="#resource-criteria-validator.ResourceCriteriaValidator.resolveTagCriteria">resolveTagCriteria</a></code> | Validates a tag criteria list and returns a copy. |
 
 ---
@@ -123,7 +123,15 @@ import { ResourceCriteriaValidator } from 'resource-criteria-validator'
 ResourceCriteriaValidator.assertTagCriteria(criteria: ConstructResourceTagCriteria, options?: ConstructResourceCriteriaAssertOptions)
 ```
 
-Throws if `criteria` has a blank tag key or an empty/blank tag value list.
+Throws if `criteria` breaks AWS tag rules.
+
+A blank `tagKey` throws. A key that starts with `aws:` in any case throws,
+without trimming. A key longer than 128 Unicode code points throws.
+Characters must be Unicode letters, decimal digits, spaces, or
+`_ . : / = + - @`.
+`tagValues` must contain at least one value. A blank value throws.
+Each value must be at most 256 Unicode code points and use those characters.
+An unresolved CDK token skips the text checks.
 
 ###### `criteria`<sup>Required</sup> <a name="criteria" id="resource-criteria-validator.ResourceCriteriaValidator.assertTagCriteria.parameter.criteria"></a>
 
@@ -151,7 +159,8 @@ ResourceCriteriaValidator.resolveTagCriteria(criteria: ConstructResourceTagCrite
 
 Validates a tag criteria list and returns a copy.
 
-Rejects an empty list. Each entry is validated with
+Rejects an empty list and a list of more than 50 entries before any entry
+is checked. Each entry is validated with
 {@link ResourceCriteriaValidator.assertTagCriteria} before `tagKey` uniqueness
 is checked. `tagKey` values must be unique by exact match, without trimming.
 The result is a new array of new objects, each with a new `tagValues` array.
